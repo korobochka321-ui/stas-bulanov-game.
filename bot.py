@@ -16,26 +16,35 @@ from aiogram.types import (
     BotCommand,
     LabeledPrice,
 )
+from aiogram.webhook.aiohttp_server import (
+    SimpleRequestHandler,
+    setup_application,
+)
 
 logging.basicConfig(level=logging.INFO)
 
+# Настройки
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
 
 PORT = int(os.getenv("PORT", "10000"))
+
 GAME_URL = "https://korobochka321-ui.github.io/stas-bulanov-game./"
 
 if not BOT_TOKEN:
     raise RuntimeError("Не задана переменная BOT_TOKEN")
+
 if not WEBHOOK_SECRET:
     raise RuntimeError("Не задана переменная WEBHOOK_SECRET")
+
 if not RENDER_EXTERNAL_URL:
     raise RuntimeError("Не найдена переменная RENDER_EXTERNAL_URL")
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# Суммы пожертвований
 DONATION_AMOUNTS = [25, 50, 100, 250, 500]
 
 
@@ -61,48 +70,48 @@ def main_keyboard():
 
 # Меню пожертвований
 def donation_keyboard():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=f"⭐ {amount} Stars",
-                    callback_data=f"donate:{amount}"
-                )
-            ]
-            for amount in DONATION_AMOUNTS
-        ] + [
-            [
-                InlineKeyboardButton(
-                    text="⬅️ Назад",
-                    callback_data="back"
-                )
-            ]
-        ]
-    )
+    buttons = []
+
+    for amount in DONATION_AMOUNTS:
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"⭐ {amount} Stars",
+                callback_data=f"donate:{amount}"
+            )
+        ])
+
+    buttons.append([
+        InlineKeyboardButton(
+            text="⬅️ Назад",
+            callback_data="back"
+        )
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-# /start
+# Старт
 @dp.message(CommandStart())
 async def start_handler(message: Message):
     await message.answer(
         "🚗 Добро пожаловать в игру «Стас Буланов — Зима»!\n\n"
         "Нажми «Играть», чтобы начать приключение.\n\n"
-        "❤️ Хочешь помочь развитию игры? "
-        "Можешь поддержать разработку пожертвованием.",
+        "❤️ Хочешь помочь развитию игры?\n"
+        "Поддержи разработку добровольным пожертвованием!",
         reply_markup=main_keyboard()
     )
 
 
-# /game
+# Запуск игры
 @dp.message(Command("game"))
 async def game_handler(message: Message):
     await message.answer(
-        "Запускай игру!",
+        "🚗 Запускай игру!",
         reply_markup=main_keyboard()
     )
 
 
-# /donate
+# Команда доната
 @dp.message(Command("donate"))
 async def donate_command(message: Message):
     await message.answer(
@@ -112,7 +121,7 @@ async def donate_command(message: Message):
     )
 
 
-# Нажатие кнопки доната
+# Открытие меню доната
 @dp.callback_query(F.data == "donate")
 async def donate_handler(callback: CallbackQuery):
     await callback.message.answer(
@@ -122,17 +131,27 @@ async def donate_handler(callback: CallbackQuery):
         "Выбери сумму:",
         reply_markup=donation_keyboard()
     )
+
     await callback.answer()
 
 
-# Выставление счёта Telegram Stars
+# Создание счёта Telegram Stars
 @dp.callback_query(F.data.startswith("donate:"))
 async def donation_payment(callback: CallbackQuery):
-    amount = int(callback.data.split(":")[1])
+    try:
+        amount = int(callback.data.split(":")[1])
+    except (ValueError, IndexError):
+        await callback.answer("Ошибка суммы", show_alert=True)
+        return
 
     if amount not in DONATION_AMOUNTS:
-        await callback.answer("Недопустимая сумма", show_alert=True)
+        await callback.answer(
+            "Недопустимая сумма",
+            show_alert=True
+        )
         return
+
+    await callback.answer("Готовим счёт...")
 
     await bot.send_invoice(
         chat_id=callback.from_user.id,
@@ -152,33 +171,33 @@ async def donation_payment(callback: CallbackQuery):
         ]
     )
 
-    await callback.answer()
-
 
 # Кнопка назад
 @dp.callback_query(F.data == "back")
 async def back_handler(callback: CallbackQuery):
     await callback.message.answer(
-        "Главное меню:",
+        "🚗 Главное меню:",
         reply_markup=main_keyboard()
     )
+
     await callback.answer()
 
 
-# Проверка перед оплатой
+# Проверка оплаты перед подтверждением
 @dp.pre_checkout_query()
 async def pre_checkout_handler(query: PreCheckoutQuery):
-    valid = (
-        query.currency == "XTR"
-        and query.invoice_payload.startswith("donation:")
-    )
+    valid = query.currency == "XTR"
 
-    if valid:
-        try:
-            amount = int(query.invoice_payload.split(":")[1])
-            valid = amount in DONATION_AMOUNTS
-        except (ValueError, IndexError):
-            valid = False
+    try:
+        amount = int(query.invoice_payload.split(":")[1])
+        valid = (
+            valid
+            and query.invoice_payload.startswith("donation:")
+            and amount in DONATION_AMOUNTS
+            and query.total_amount == amount
+        )
+    except (ValueError, IndexError):
+        valid = False
 
     if valid:
         await query.answer(ok=True)
@@ -203,8 +222,9 @@ async def successful_payment_handler(message: Message):
     )
 
     logging.info(
-        "Получен донат: %s Stars",
-        payment.total_amount
+        "Получен донат: %s Stars, пользователь: %s",
+        payment.total_amount,
+        message.from_user.id
     )
 
 
@@ -212,7 +232,7 @@ async def successful_payment_handler(message: Message):
 @dp.message(Command("help"))
 async def help_handler(message: Message):
     await message.answer(
-        "Команды бота:\n"
+        "📋 Команды бота:\n\n"
         "/start — главное меню\n"
         "/game — запустить игру\n"
         "/donate — поддержать разработку\n"
@@ -221,7 +241,7 @@ async def help_handler(message: Message):
     )
 
 
-# Запуск
+# Запуск приложения
 async def on_startup(bot: Bot):
     webhook_url = (
         f"{RENDER_EXTERNAL_URL.rstrip('/')}"
@@ -242,13 +262,25 @@ async def on_startup(bot: Bot):
     )
 
     await bot.set_my_commands([
-        BotCommand(command="start", description="Главное меню"),
-        BotCommand(command="game", description="Запустить игру"),
-        BotCommand(command="donate", description="Помочь развитию игры"),
-        BotCommand(command="help", description="Помощь"),
+        BotCommand(
+            command="start",
+            description="Главное меню"
+        ),
+        BotCommand(
+            command="game",
+            description="Запустить игру"
+        ),
+        BotCommand(
+            command="donate",
+            description="Помочь развитию игры"
+        ),
+        BotCommand(
+            command="help",
+            description="Помощь"
+        ),
     ])
 
-    logging.info("Webhook установлен: %s", webhook_url)
+    logging.info("Webhook успешно установлен")
 
 
 async def on_shutdown(bot: Bot):
@@ -259,6 +291,7 @@ async def on_shutdown(bot: Bot):
 dp.startup.register(on_startup)
 dp.shutdown.register(on_shutdown)
 
+# HTTP-приложение
 app = web.Application()
 
 app.router.add_get(
@@ -282,4 +315,8 @@ setup_application(app, dp, bot=bot)
 
 
 if __name__ == "__main__":
-    web.run_app(app, host="0.0.0.0", port=PORT)
+    web.run_app(
+        app,
+        host="0.0.0.0",
+        port=PORT
+    )
